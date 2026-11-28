@@ -17,6 +17,7 @@ readonly clickContinue: Locator;
 
 
 async verifyProductTitle(expectTitle : string) {
+  
        expect(this.productTitle).toHaveText(expectTitle);
      
 }
