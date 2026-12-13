@@ -1,26 +1,101 @@
-name: CI
+name: Playwright Tests
+
+# Shows what was selected in the Actions list, e.g. "Manual run - suite: login, browser: chromium"
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch'
+      && format('Manual run - suite: {0}, browser: {1}', inputs.suite, inputs.browser)
+      || github.event.head_commit.message || github.event.pull_request.title }}
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, master ]
+
+  # Adds a "Run workflow" button in the Actions tab with these options.
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Test suite to run'
+        type: choice
+        default: all
+        options:
+          - all
+          - example
+          - loginTest
+          - loginTest2
+          - product
+      browser:
+        description: 'Browser'
+        type: choice
+        default: chromium
+        options:
+          - all
+          - chromium
+          - firefox
+          - webkit
+      grep:
+        description: 'Optional: only run tests whose name contains this text (e.g. "locked out")'
+        type: string
+        required: false
 
 jobs:
-  build:
+  test:
+    timeout-minutes: 60
     runs-on: ubuntu-latest
-
+    env:
+      # On push / pull_request there are no inputs, so fall back to running everything.
+      SUITE: ${{ inputs.suite || 'all' }}
+      BROWSER: ${{ inputs.browser || 'all' }}
+      GREP: ${{ inputs.grep }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+    - name: Check required secrets
+      env:
+        SAUCE_PASSWORD: ${{ secrets.SAUCE_PASSWORD }}
+      run: |
+        if [ -z "$SAUCE_PASSWORD" ]; then
+          echo "::error title=Missing secret::SAUCE_PASSWORD is not set. Add it in Settings > Secrets and variables > Actions > New repository secret."
+          exit 1
+        fi
+        echo "SAUCE_PASSWORD is set."
+    - uses: actions/checkout@v5
+    - uses: actions/setup-node@v5
+      with:
+        node-version: lts/*
+    - name: Install dependencies
+      run: npm ci
+    - name: Type-check
+      run: npm run typecheck
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
+    - name: Install Playwright Browsers
+      run: |
+        if [ "$BROWSER" = "all" ]; then
+          npx playwright install --with-deps
+        else
+          npx playwright install --with-deps "$BROWSER"
+        fi
 
-      - name: Install dependencies
-        run: npm install
+    - name: Run Playwright tests
+      env:
+        SAUCE_PASSWORD: ${{ secrets.SAUCE_PASSWORD }}
+      run: |
+        ARGS=()
+        if [ "$SUITE" != "all" ]; then
+          ARGS+=("tests/$SUITE.spec.ts")
+        fi
+        if [ "$BROWSER" != "all" ]; then
+          ARGS+=("--project=$BROWSER")
+        fi
+        if [ -n "$GREP" ]; then
+          ARGS+=("--grep" "$GREP")
+        fi
+        echo "Running: npx playwright test ${ARGS[*]}"
+        npx playwright test "${ARGS[@]}"
 
-      - name: Run tests
-        run: npm test
+    - uses: actions/upload-artifact@v6
+      if: ${{ !cancelled() }}
+      with:
+        name: playwright-report
+        path: playwright-report/
+        if-no-files-found: ignore
+        retention-days: 30
